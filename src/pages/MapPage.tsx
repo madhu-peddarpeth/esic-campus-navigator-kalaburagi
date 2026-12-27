@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AdvancedMarker, APIProvider, Map as GoogleMap } from '@vis.gl/react-google-maps';
 import {
   BUGGY_STOPS,
   Building,
@@ -11,12 +10,8 @@ import {
 } from '../data/campusData';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useLiveGps } from '../hooks/useLiveGps';
-import {
-  ComputedRouteSummary,
-  GpsAccuracyCircle,
-  GpsRouteLayer,
-  MapCameraController,
-} from '../components/GpsRouteLayer';
+import { ComputedRouteSummary } from '../components/GpsRouteLayer';
+import { LeafletCampusMap } from '../components/LeafletCampusMap';
 
 interface RouteEndpoint {
   lat: number;
@@ -25,10 +20,6 @@ interface RouteEndpoint {
   code: string;
   isGps?: boolean;
 }
-
-const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
-const MAPS_MAP_ID =
-  (import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string | undefined) || 'DEMO_MAP_ID';
 
 export default function MapPage() {
   const [searchParams] = useSearchParams();
@@ -933,198 +924,34 @@ export default function MapPage() {
           </div>
         )}
 
-        {MAPS_API_KEY ? (
-          <APIProvider apiKey={MAPS_API_KEY} language="en" region="IN">
-            <GoogleMap
-              defaultCenter={CAMPUS_CENTER}
-              defaultZoom={17}
-              mapId={MAPS_MAP_ID}
-              mapTypeId={mapTypeId}
-              gestureHandling="greedy"
-              mapTypeControl={false}
-              streetViewControl={false}
-              fullscreenControl={false}
-              internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-              style={{ width: '100%', height: '100%' }}
-            >
-              <MapCameraController target={cameraTarget} targetZoom={cameraZoom} trigger={cameraTrigger} />
-              <GpsAccuracyCircle gpsPosition={gps.position} />
-              <GpsRouteLayer
-                gpsPosition={gps.position}
-                origin={fromPoint}
-                destination={toPoint}
-                routeTrigger={routeTrigger}
-                onSummaryChange={setRouteSummary}
-                onLoadingChange={setRouteLoading}
-                onErrorChange={setRouteError}
-              />
-
-              {/* Live Device GPS Dot */}
-              {gps.position && (
-                <AdvancedMarker
-                  position={{ lat: gps.position.lat, lng: gps.position.lng }}
-                  title={`My GPS Location (±${gps.position.accuracy}m)`}
-                  zIndex={100}
-                >
-                  <div style={{ position: 'relative', width: 18, height: 18 }}>
-                    <div className="gps-pulse-ring" />
-                    <div
-                      style={{
-                        width: 18,
-                        height: 18,
-                        borderRadius: '50%',
-                        background: '#1976D2',
-                        border: '3px solid #fff',
-                        boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
-                      }}
-                    />
-                  </div>
-                </AdvancedMarker>
-              )}
-
-              {/* All 17 Campus Locations with Permanent GPS Labels */}
-              {CAMPUS_BUILDINGS.map((b) => {
-                const isSel = selected?.code === b.code;
-                const isFrom = fromPoint?.code === b.code;
-                const isTo = toPoint?.code === b.code;
-                const isActive = isSel || isFrom || isTo;
-                const bg = isFrom ? '#2E7D32' : isTo ? '#C62828' : b.color;
-                return (
-                  <AdvancedMarker
-                    key={b.code}
-                    position={{ lat: b.lat, lng: b.lng }}
-                    title={`${b.num}. ${b.name} (${b.lat}, ${b.lng})`}
-                    zIndex={isActive ? 90 : 30}
-                    onClick={() => handleSelectBuilding(b)}
-                  >
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer' }}>
-                      <div
-                        style={{
-                          marginBottom: 2,
-                          background: isFrom
-                            ? 'rgba(27,94,32,.95)'
-                            : isTo
-                            ? 'rgba(183,28,28,.95)'
-                            : isSel
-                            ? 'rgba(21,101,192,.95)'
-                            : 'rgba(10,20,38,.82)',
-                          color: '#fff',
-                          padding: isActive ? '3px 8px' : '2px 6px',
-                          borderRadius: 4,
-                          border: isActive ? '1.5px solid #fff' : '1px solid rgba(255,255,255,.22)',
-                          fontSize: isActive ? '11px' : '9.5px',
-                          fontWeight: 700,
-                          whiteSpace: 'nowrap',
-                          boxShadow: '0 2px 6px rgba(0,0,0,.45)',
-                        }}
-                      >
-                        {isFrom ? 'FROM: ' : isTo ? 'TO: ' : ''}
-                        {b.num}. {b.short}
-                      </div>
-                      <div
-                        style={{
-                          width: isActive ? 26 : 20,
-                          height: isActive ? 26 : 20,
-                          borderRadius: '50%',
-                          background: bg,
-                          color: '#fff',
-                          border: '2px solid #fff',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: isActive ? 11 : 9,
-                          fontWeight: 900,
-                          boxShadow: '0 2px 6px rgba(0,0,0,.5)',
-                        }}
-                      >
-                        {b.num}
-                      </div>
-                    </div>
-                  </AdvancedMarker>
-                );
-              })}
-
-              {/* All 14 E-Buggy Stops (always show stops currently chosen as Start or Destination) */}
-              {BUGGY_STOPS.filter((s) => showStops || fromPoint?.code === s.code || toPoint?.code === s.code).map((stop) => {
-                const isFrom = fromPoint?.code === stop.code;
-                const isTo = toPoint?.code === stop.code;
-                const isActive = isFrom || isTo;
-                const stopBg = isFrom ? '#2E7D32' : isTo ? '#C62828' : '#00695C';
-                return (
-                  <AdvancedMarker
-                    key={stop.code}
-                    position={{ lat: stop.lat, lng: stop.lng }}
-                    title={`Stop ${stop.num}: ${stop.name} (${stop.code})`}
-                    zIndex={isActive ? 95 : 15}
-                    onClick={() => {
-                      if (pickingMode === 'from') {
-                        setFromPoint({ lat: stop.lat, lng: stop.lng, label: `${stop.name} (Stop)`, code: stop.code });
-                        setPickingMode(null);
-                      } else if (pickingMode === 'to') {
-                        setToPoint({ lat: stop.lat, lng: stop.lng, label: `${stop.name} (Stop)`, code: stop.code });
-                        setPickingMode(null);
-                      } else {
-                        panToPoint(stop.lat, stop.lng, 18);
-                      }
-                    }}
-                  >
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer' }}>
-                      {isActive && (
-                        <div
-                          style={{
-                            marginBottom: 2,
-                            background: isFrom ? 'rgba(27,94,32,.95)' : 'rgba(183,28,28,.95)',
-                            color: '#fff',
-                            padding: '3px 8px',
-                            borderRadius: 4,
-                            border: '1.5px solid #fff',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            whiteSpace: 'nowrap',
-                            boxShadow: '0 2px 6px rgba(0,0,0,.45)',
-                          }}
-                        >
-                          {isFrom ? 'FROM: ' : 'TO: '}Stop {stop.num}. {stop.name}
-                        </div>
-                      )}
-                      <div
-                        style={{
-                          width: isActive ? 22 : 14,
-                          height: isActive ? 22 : 14,
-                          borderRadius: '50%',
-                          border: '2px solid #fff',
-                          background: stopBg,
-                          boxShadow: '0 2px 6px rgba(0,0,0,.5)',
-                        }}
-                      />
-                    </div>
-                  </AdvancedMarker>
-                );
-              })}
-            </GoogleMap>
-          </APIProvider>
-        ) : (
-          <div
-            style={{
-              height: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#fff',
-              textAlign: 'center',
-              padding: '2rem',
-              gap: 10,
-            }}
-          >
-            <div style={{ fontSize: '1.1rem', fontWeight: 700 }}>
-              Google Maps API Key Required
-            </div>
-            <div style={{ fontSize: '0.88rem', color: 'rgba(255,255,255,0.78)', maxWidth: 420, lineHeight: 1.5 }}>
-              Set <code style={{ background: 'rgba(255,255,255,0.14)', padding: '2px 6px', borderRadius: 4 }}>VITE_GOOGLE_MAPS_API_KEY</code> in your deployment environment variables and rebuild to enable the live GPS map.
-            </div>
-          </div>
-        )}
+        <LeafletCampusMap
+          mapTypeId={mapTypeId}
+          gpsPosition={gps.position}
+          selected={selected}
+          fromPoint={fromPoint}
+          toPoint={toPoint}
+          showStops={showStops}
+          pickingMode={pickingMode}
+          cameraTarget={cameraTarget}
+          cameraZoom={cameraZoom}
+          cameraTrigger={cameraTrigger}
+          routeTrigger={routeTrigger}
+          onSelectBuilding={handleSelectBuilding}
+          onSelectStop={(stop) => {
+            if (pickingMode === 'from') {
+              setFromPoint({ lat: stop.lat, lng: stop.lng, label: `${stop.name} (Stop)`, code: stop.code });
+              setPickingMode(null);
+            } else if (pickingMode === 'to') {
+              setToPoint({ lat: stop.lat, lng: stop.lng, label: `${stop.name} (Stop)`, code: stop.code });
+              setPickingMode(null);
+            } else {
+              panToPoint(stop.lat, stop.lng, 18);
+            }
+          }}
+          onRouteSummaryChange={setRouteSummary}
+          onRouteLoadingChange={setRouteLoading}
+          onRouteErrorChange={setRouteError}
+        />
       </div>
 
       {isMobile && (

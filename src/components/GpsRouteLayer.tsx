@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
+import L from 'leaflet';
 import { GpsPosition } from '../hooks/useLiveGps';
 import { haversineMeters } from '../data/campusData';
 
@@ -16,6 +16,7 @@ export interface ComputedRouteSummary {
 }
 
 interface GpsRouteLayerProps {
+  map: L.Map | null;
   gpsPosition: GpsPosition | null;
   origin: { lat: number; lng: number; label: string } | null;
   destination: { lat: number; lng: number; label: string } | null;
@@ -25,55 +26,29 @@ interface GpsRouteLayerProps {
   onErrorChange: (error: string | null) => void;
 }
 
-interface MapsPolyline {
-  setMap: (map: unknown) => void;
-  getMap: () => unknown;
-  setOptions: (opts: Record<string, unknown>) => void;
+interface OsrmStep {
+  distance?: number;
+  name?: string;
+  maneuver?: {
+    type?: string;
+    modifier?: string;
+  };
 }
 
-interface MapsCircle {
-  setMap: (map: unknown) => void;
-  getMap: () => unknown;
-  setCenter: (center: { lat: number; lng: number }) => void;
-  setRadius: (radius: number) => void;
-}
-
-interface ComputedRouteResult {
-  distanceMeters?: number | null;
-  durationMillis?: number | null;
-  viewport?: unknown;
-  createPolylines: () => MapsPolyline[];
+interface OsrmRoute {
+  distance?: number;
+  duration?: number;
+  geometry?: {
+    coordinates?: [number, number][];
+  };
   legs?: Array<{
-    steps?: Array<{
-      instructions?: string | null;
-      distanceMeters?: number | null;
-    }>;
+    steps?: OsrmStep[];
   }>;
 }
 
-interface ComputeRoutesResponse {
-  routes?: ComputedRouteResult[];
-}
-
-interface RoutesLibraryLike {
-  Route?: {
-    computeRoutes: (req: Record<string, unknown>) => Promise<ComputeRoutesResponse>;
-  };
-}
-
-interface GoogleMapsGlobal {
-  maps: {
-    Circle: new (opts: Record<string, unknown>) => MapsCircle;
-    Polyline: new (opts: Record<string, unknown>) => MapsPolyline;
-    LatLngBounds: new () => {
-      extend: (pos: { lat: number; lng: number }) => void;
-    };
-  };
-}
-
-function getGoogleMaps(): GoogleMapsGlobal | null {
-  const win = window as unknown as { google?: GoogleMapsGlobal };
-  return win.google?.maps ? win.google : null;
+interface OsrmResponse {
+  code?: string;
+  routes?: OsrmRoute[];
 }
 
 function serializePoint(p: { lat: number; lng: number } | null): string {
@@ -81,50 +56,58 @@ function serializePoint(p: { lat: number; lng: number } | null): string {
   return `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
 }
 
-export function GpsAccuracyCircle({ gpsPosition }: { gpsPosition: GpsPosition | null }) {
-  const map = useMap();
-  const circleRef = useRef<MapsCircle | null>(null);
+function formatOsrmInstruction(step: OsrmStep): string {
+  const type = step.maneuver?.type || 'continue';
+  const modifier = step.maneuver?.modifier ? ` ${step.maneuver.modifier}` : '';
+  const road = step.name ? ` onto ${step.name}` : '';
+  if (type === 'depart') return `Start${road}`;
+  if (type === 'arrive') return 'Arrive at destination';
+  return `${type.charAt(0).toUpperCase() + type.slice(1)}${modifier}${road}`;
+}
+
+export function GpsAccuracyCircle({
+  map,
+  gpsPosition,
+}: {
+  map: L.Map | null;
+  gpsPosition: GpsPosition | null;
+}) {
+  const circleRef = useRef<L.Circle | null>(null);
 
   useEffect(() => {
-    const gm = getGoogleMaps();
-    if (!map || !gm) return;
+    if (!map) return;
 
     if (!gpsPosition || gpsPosition.accuracy > 2000) {
       if (circleRef.current) {
-        circleRef.current.setMap(null);
+        circleRef.current.remove();
         circleRef.current = null;
       }
       return;
     }
 
-    const center = { lat: gpsPosition.lat, lng: gpsPosition.lng };
+    const center: L.LatLngExpression = [gpsPosition.lat, gpsPosition.lng];
     const radius = Math.max(4, gpsPosition.accuracy);
 
     if (!circleRef.current) {
-      circleRef.current = new gm.maps.Circle({
-        map,
-        center,
+      circleRef.current = L.circle(center, {
         radius,
-        strokeColor: '#1565C0',
-        strokeOpacity: 0.45,
-        strokeWeight: 1.5,
+        color: '#1565C0',
+        opacity: 0.45,
+        weight: 1.5,
         fillColor: '#1976D2',
         fillOpacity: 0.14,
-        clickable: false,
-      });
+        interactive: false,
+      }).addTo(map);
     } else {
-      circleRef.current.setCenter(center);
+      circleRef.current.setLatLng(center);
       circleRef.current.setRadius(radius);
-      if (circleRef.current.getMap() !== map) {
-        circleRef.current.setMap(map);
-      }
     }
   }, [map, gpsPosition?.lat, gpsPosition?.lng, gpsPosition?.accuracy]);
 
   useEffect(() => {
     return () => {
       if (circleRef.current) {
-        circleRef.current.setMap(null);
+        circleRef.current.remove();
         circleRef.current = null;
       }
     };
@@ -134,6 +117,7 @@ export function GpsAccuracyCircle({ gpsPosition }: { gpsPosition: GpsPosition | 
 }
 
 export function GpsRouteLayer({
+  map,
   origin,
   destination,
   routeTrigger,
@@ -141,12 +125,9 @@ export function GpsRouteLayer({
   onLoadingChange,
   onErrorChange,
 }: GpsRouteLayerProps) {
-  const map = useMap();
-  const routesLib = useMapsLibrary('routes') as unknown as RoutesLibraryLike | null;
-
-  const polylinesRef = useRef<MapsPolyline[]>([]);
+  const polylineRef = useRef<L.Polyline | null>(null);
   const lastFetchedKeyRef = useRef<string | null>(null);
-  const inFlightRef = useRef<{ key: string; promise: Promise<ComputeRoutesResponse> } | null>(null);
+  const inFlightRef = useRef<{ key: string; promise: Promise<OsrmResponse> } | null>(null);
 
   const originRef = useRef(origin);
   const destinationRef = useRef(destination);
@@ -166,13 +147,15 @@ export function GpsRouteLayer({
   const destinationKey = serializePoint(destination);
 
   useEffect(() => {
-    function clearPolylines() {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
+    function clearPolyline() {
+      if (polylineRef.current) {
+        polylineRef.current.remove();
+        polylineRef.current = null;
+      }
     }
 
     if (!originKey || !destinationKey || routeTrigger === 0) {
-      clearPolylines();
+      clearPolyline();
       lastFetchedKeyRef.current = null;
       inFlightRef.current = null;
       onSummaryRef.current(null);
@@ -185,9 +168,6 @@ export function GpsRouteLayer({
 
     const requestKey = `${originKey}->${destinationKey}#${routeTrigger}`;
     if (lastFetchedKeyRef.current === requestKey) {
-      polylinesRef.current.forEach((p) => {
-        if (p.getMap() !== map) p.setMap(map);
-      });
       onLoadingRef.current(false);
       return;
     }
@@ -197,8 +177,7 @@ export function GpsRouteLayer({
     if (!activeOrigin || !activeDest) return;
 
     const drawDirectGpsFallback = (notice?: string) => {
-      clearPolylines();
-      const gm = getGoogleMaps();
+      clearPolyline();
       const straightDist = haversineMeters(
         activeOrigin.lat,
         activeOrigin.lng,
@@ -206,32 +185,20 @@ export function GpsRouteLayer({
         activeDest.lng
       );
 
-      if (gm) {
-        const line = new gm.maps.Polyline({
-          path: [
-            { lat: activeOrigin.lat, lng: activeOrigin.lng },
-            { lat: activeDest.lat, lng: activeDest.lng },
-          ],
-          geodesic: true,
-          strokeColor: '#1565C0',
-          strokeOpacity: 0.9,
-          strokeWeight: 4,
-          icons: [
-            {
-              icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, scale: 3 },
-              offset: '0',
-              repeat: '14px',
-            },
-          ],
-        });
-        line.setMap(map);
-        polylinesRef.current = [line];
-
-        const bounds = new gm.maps.LatLngBounds();
-        bounds.extend({ lat: activeOrigin.lat, lng: activeOrigin.lng });
-        bounds.extend({ lat: activeDest.lat, lng: activeDest.lng });
-        (map as unknown as { fitBounds: (b: unknown, pad?: number) => void }).fitBounds(bounds, 64);
-      }
+      const line = L.polyline(
+        [
+          [activeOrigin.lat, activeOrigin.lng],
+          [activeDest.lat, activeDest.lng],
+        ],
+        {
+          color: '#1565C0',
+          opacity: 0.9,
+          weight: 4,
+          dashArray: '8, 8',
+        }
+      ).addTo(map);
+      polylineRef.current = line;
+      map.fitBounds(line.getBounds(), { padding: [64, 64] });
 
       onSummaryRef.current({
         distanceMeters: straightDist,
@@ -246,26 +213,18 @@ export function GpsRouteLayer({
       onErrorRef.current(notice || null);
     };
 
-    if (!routesLib || !routesLib.Route) {
-      lastFetchedKeyRef.current = requestKey;
-      drawDirectGpsFallback();
-      onLoadingRef.current(false);
-      return;
-    }
-
     let cancelled = false;
-    let activePromise: Promise<ComputeRoutesResponse>;
+    let activePromise: Promise<OsrmResponse>;
 
     if (inFlightRef.current?.key === requestKey) {
       activePromise = inFlightRef.current.promise;
     } else {
-      clearPolylines();
+      clearPolyline();
       lastFetchedKeyRef.current = null;
-      activePromise = routesLib.Route.computeRoutes({
-        origin: { lat: activeOrigin.lat, lng: activeOrigin.lng },
-        destination: { lat: activeDest.lat, lng: activeDest.lng },
-        travelMode: 'WALKING',
-        fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'legs'],
+      const url = `https://router.project-osrm.org/route/v1/foot/${activeOrigin.lng},${activeOrigin.lat};${activeDest.lng},${activeDest.lat}?overview=full&geometries=geojson&steps=true`;
+      activePromise = fetch(url).then((res) => {
+        if (!res.ok) throw new Error(`OSRM HTTP ${res.status}`);
+        return res.json() as Promise<OsrmResponse>;
       });
       inFlightRef.current = { key: requestKey, promise: activePromise };
     }
@@ -274,7 +233,7 @@ export function GpsRouteLayer({
     onLoadingRef.current(true);
 
     activePromise
-      .then(({ routes }) => {
+      .then((data) => {
         if (cancelled) return;
         if (inFlightRef.current?.key === requestKey) {
           inFlightRef.current = null;
@@ -282,50 +241,28 @@ export function GpsRouteLayer({
         lastFetchedKeyRef.current = requestKey;
         onLoadingRef.current(false);
 
-        if (!routes || routes.length === 0) {
+        const primaryRoute = data.routes?.[0];
+        const coords = primaryRoute?.geometry?.coordinates;
+        if (!primaryRoute || !coords || coords.length === 0) {
           drawDirectGpsFallback('Showing direct GPS path (no walking path returned for these coordinates).');
           return;
         }
 
-        const primaryRoute = routes[0];
-        clearPolylines();
-        let newPolylines: MapsPolyline[] = [];
-        try {
-          const created = primaryRoute.createPolylines();
-          if (Array.isArray(created)) {
-            newPolylines = created;
-          }
-        } catch {
-          newPolylines = [];
-        }
-
-        if (newPolylines.length === 0) {
-          drawDirectGpsFallback('Showing direct GPS path (road polyline unavailable).');
-          return;
-        }
-
-        newPolylines.forEach((polyline) => {
-          polyline.setOptions({
-            strokeColor: '#1565C0',
-            strokeWeight: 6,
-            strokeOpacity: 0.92,
-          });
-          polyline.setMap(map);
-        });
-        polylinesRef.current = newPolylines;
-
-        if (primaryRoute.viewport) {
-          (map as unknown as { fitBounds: (b: unknown, pad?: number) => void }).fitBounds(
-            primaryRoute.viewport,
-            64
-          );
-        }
+        clearPolyline();
+        const latLngs: L.LatLngExpression[] = coords.map(([lng, lat]) => [lat, lng]);
+        const line = L.polyline(latLngs, {
+          color: '#1565C0',
+          weight: 6,
+          opacity: 0.92,
+        }).addTo(map);
+        polylineRef.current = line;
+        map.fitBounds(line.getBounds(), { padding: [64, 64] });
 
         const dist =
-          primaryRoute.distanceMeters ??
+          primaryRoute.distance ??
           haversineMeters(activeOrigin.lat, activeOrigin.lng, activeDest.lat, activeDest.lng);
-        const mins = primaryRoute.durationMillis
-          ? Math.max(1, Math.round(primaryRoute.durationMillis / 60000))
+        const mins = primaryRoute.duration
+          ? Math.max(1, Math.round(primaryRoute.duration / 60))
           : Math.max(1, Math.round(dist / 80));
 
         const legSteps = primaryRoute.legs?.[0]?.steps;
@@ -333,8 +270,8 @@ export function GpsRouteLayer({
           Array.isArray(legSteps) && legSteps.length > 0
             ? legSteps
                 .map((s) => ({
-                  instruction: s.instructions || 'Continue along path',
-                  distanceMeters: s.distanceMeters ?? undefined,
+                  instruction: formatOsrmInstruction(s),
+                  distanceMeters: s.distance ? Math.round(s.distance) : undefined,
                 }))
                 .filter((s) => s.instruction.trim().length > 0)
             : [
@@ -344,42 +281,33 @@ export function GpsRouteLayer({
               ];
 
         onSummaryRef.current({
-          distanceMeters: dist,
+          distanceMeters: Math.round(dist),
           durationMins: mins,
           steps: parsedSteps,
           source: 'routes-api',
         });
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (cancelled) return;
         if (inFlightRef.current?.key === requestKey) {
           inFlightRef.current = null;
         }
         lastFetchedKeyRef.current = requestKey;
         onLoadingRef.current(false);
-
-        const msg = err instanceof Error ? err.message : String(err);
-        if (
-          msg.includes('RESOURCE_EXHAUSTED') ||
-          msg.includes('OVER_QUERY_LIMIT') ||
-          msg.includes('429') ||
-          msg.toLowerCase().includes('quota')
-        ) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        }
-
         drawDirectGpsFallback('Showing direct GPS path (road routing unavailable).');
       });
 
     return () => {
       cancelled = true;
     };
-  }, [map, routesLib, originKey, destinationKey, routeTrigger]);
+  }, [map, originKey, destinationKey, routeTrigger]);
 
   useEffect(() => {
     return () => {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
+      if (polylineRef.current) {
+        polylineRef.current.remove();
+        polylineRef.current = null;
+      }
     };
   }, []);
 
@@ -387,20 +315,19 @@ export function GpsRouteLayer({
 }
 
 export function MapCameraController({
+  map,
   target,
   targetZoom,
   trigger,
 }: {
+  map: L.Map | null;
   target: { lat: number; lng: number } | null;
   targetZoom: number;
   trigger: number;
 }) {
-  const map = useMap();
-
   useEffect(() => {
     if (!map || !target || trigger === 0) return;
-    map.panTo(target);
-    map.setZoom(targetZoom);
+    map.setView([target.lat, target.lng], targetZoom, { animate: true });
   }, [map, target?.lat, target?.lng, targetZoom, trigger]);
 
   return null;
