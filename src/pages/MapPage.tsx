@@ -804,7 +804,7 @@ export default function MapPage() {
         </aside>
       )}
 
-      <div style={{ flex: 1, position: 'relative', height: isMobile ? '62vh' : '100%', minHeight: 380, background: '#1a2435' }}>
+      <div style={{ flex: isMobile ? 'none' : 1, width: isMobile ? '100%' : undefined, position: 'relative', height: isMobile ? '62vh' : '100%', minHeight: 380, background: '#1a2435' }}>
         <div
           style={{
             position: 'absolute',

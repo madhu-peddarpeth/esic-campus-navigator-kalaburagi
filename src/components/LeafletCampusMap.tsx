@@ -93,7 +93,29 @@ export function LeafletCampusMap({
 
     setMap(instance);
 
+    const rafId = requestAnimationFrame(() => {
+      instance.invalidateSize();
+    });
+
+    const handleResize = () => instance.invalidateSize();
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+
+    const observer =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            instance.invalidateSize();
+          })
+        : null;
+    if (observer) {
+      observer.observe(containerRef.current);
+    }
+
     return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      observer?.disconnect();
       instance.remove();
       setMap(null);
     };
@@ -261,7 +283,7 @@ export function LeafletCampusMap({
   }, [map, showStops, fromPoint?.code, toPoint?.code, pickingMode]);
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+    <div style={{ position: 'relative', width: '100%', height: '100%', isolation: 'isolate' }}>
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
       <MapCameraController
         map={map}
