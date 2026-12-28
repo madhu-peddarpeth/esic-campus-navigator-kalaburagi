@@ -221,6 +221,60 @@ export default function LoginPage() {
             </div>
           </div>
 
+          {/* Quick Login — always visible so users can sign in on the live site */}
+          <div
+            style={{
+              marginTop: 20,
+              background: '#fff',
+              borderRadius: 'var(--r-md)',
+              border: '1px solid var(--border)',
+              padding: '16px 20px',
+              boxShadow: 'var(--shadow-xs)',
+            }}
+          >
+            <div
+              style={{
+                fontWeight: 700,
+                fontSize: '0.75rem',
+                color: 'var(--text-muted)',
+                textTransform: 'uppercase',
+                letterSpacing: '.08em',
+                marginBottom: 10,
+              }}
+            >
+              Quick Login — Click to fill credentials
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              {[
+                { role: 'Admin',   email: 'admin@esic.in',   password: 'admin123',   color: '#991B1B', bg: '#FEE2E2' },
+                { role: 'Driver',  email: 'driver@esic.in',  password: 'driver123',  color: '#92400E', bg: '#FEF3C7' },
+                { role: 'Staff',   email: 'staff@esic.in',   password: 'staff123',   color: '#065F46', bg: '#D1FAE5' },
+                { role: 'Patient', email: 'patient@esic.in', password: 'patient123', color: '#1E40AF', bg: '#DBEAFE' },
+              ].map((acc) => (
+                <button
+                  key={acc.role}
+                  type="button"
+                  onClick={() => {
+                    setEmail(acc.email);
+                    setPassword(acc.password);
+                  }}
+                  style={{
+                    padding: '9px 12px',
+                    border: `1px solid ${acc.color}25`,
+                    borderLeft: `3px solid ${acc.color}`,
+                    borderRadius: 'var(--r-sm)',
+                    background: acc.bg,
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: '0.82rem', color: acc.color }}>{acc.role}</div>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginTop: 1 }}>{acc.email}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
           {DEMO_AUTH_ENABLED && (
             <div
               style={{
