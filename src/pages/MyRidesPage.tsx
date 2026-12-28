@@ -346,17 +346,7 @@ export default function MyRidesPage() {
                 }}
               >
                 <QRCodeSVG
-                  value={JSON.stringify({
-                    booking_id: selectedQr.booking_id,
-                    pickup: selectedQr.pickup_stop,
-                    pickup_code: selectedQr.pickup_stop_code,
-                    dropoff: selectedQr.dropoff_stop,
-                    dropoff_code: selectedQr.dropoff_stop_code,
-                    passengers: selectedQr.passenger_count,
-                    status: selectedQr.status,
-                    issued_at: selectedQr.created_at,
-                    campus: 'ESIC Hospital Kalaburagi',
-                  })}
+                  value={`https://esic-campus-navigator-gulbarga.vercel.app/driver/scan?b=${encodeURIComponent(selectedQr.booking_id)}`}
                   size={180}
                   level="H"
                   fgColor="#0F1C2E"

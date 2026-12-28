@@ -7,6 +7,7 @@ import MapPage from './pages/MapPage';
 import BookPage from './pages/BookPage';
 import MyRidesPage from './pages/MyRidesPage';
 import DriverPage from './pages/DriverPage';
+import DriverScanPage from './pages/DriverScanPage';
 import AdminPage from './pages/AdminPage';
 import ProfilePage from './pages/ProfilePage';
 import LoginPage from './pages/LoginPage';
@@ -60,6 +61,8 @@ export default function App() {
           <Route path="map" element={<MapPage />} />
           <Route path="book" element={<BookPage />} />
           <Route path="my-rides" element={<MyRidesPage />} />
+          {/* Public scan route — opened by camera QR scan, no login required */}
+          <Route path="driver/scan" element={<DriverScanPage />} />
           <Route
             path="profile"
             element={

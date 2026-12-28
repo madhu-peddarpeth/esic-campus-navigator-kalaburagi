@@ -113,8 +113,19 @@ function QrScannerModal({
               const result = jsQR(imgData.data, imgData.width, imgData.height);
               if (result) {
                 try {
-                  const parsed = JSON.parse(result.data) as ScannedQrData;
-                  if (!parsed.booking_id) throw new Error('No booking_id in QR');
+                  let parsed: ScannedQrData;
+                  const raw = result.data.trim();
+                  // New format: URL with ?b=<booking-id>
+                  if (raw.startsWith('http')) {
+                    const url = new URL(raw);
+                    const bookingId = url.searchParams.get('b');
+                    if (!bookingId) throw new Error('No booking_id in URL QR');
+                    parsed = { booking_id: bookingId };
+                  } else {
+                    // Legacy JSON format (old QR codes)
+                    parsed = JSON.parse(raw) as ScannedQrData;
+                    if (!parsed.booking_id) throw new Error('No booking_id in QR');
+                  }
                   scannedRef.current = true; // lock to prevent duplicate processing
                   // Stop the camera immediately on success
                   active = false;
