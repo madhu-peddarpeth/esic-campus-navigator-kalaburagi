@@ -456,30 +456,31 @@ export default function DriverPage() {
   }
 
   // Build map from/to points based on active leg
-  const journeyFromPoint = journey && journey.pickupLat !== 0
-    ? activeLeg === 'pickup'
-      ? null // driver's current GPS would go here; for now show pickup→dropoff
-      : { lat: journey.pickupLat, lng: journey.pickupLng, label: journey.pickupName, code: 'PICKUP' }
-    : null;
-
-  const journeyToPoint = journey && journey.dropoffLat !== 0
-    ? activeLeg === 'pickup'
-      ? { lat: journey.pickupLat, lng: journey.pickupLng, label: `Pickup: ${journey.pickupName}`, code: 'PICKUP' }
-      : { lat: journey.dropoffLat, lng: journey.dropoffLng, label: `Drop-off: ${journey.dropoffName}`, code: 'DROPOFF' }
-    : null;
-
-  // For route display: always show full pickup→dropoff when leg = 'dropoff', or just go-to-pickup when leg = 'pickup'
+  // Always show pickup as FROM and dropoff as TO — both markers visible immediately after scan.
+  // On "Go to Pickup" leg the route goes campus → pickup point.
+  // On "Go to Destination" leg the route goes pickup → dropoff point.
   const mapFromPoint = journey && journey.pickupLat !== 0
     ? activeLeg === 'dropoff'
-      ? { lat: journey.pickupLat, lng: journey.pickupLng, label: journey.pickupName, code: 'PICKUP' }
-      : null
+      ? { lat: journey.pickupLat, lng: journey.pickupLng, label: `📍 Pickup: ${journey.pickupName}`, code: 'PICKUP' }
+      : { lat: journey.pickupLat, lng: journey.pickupLng, label: `📍 Pickup: ${journey.pickupName}`, code: 'PICKUP' }
     : null;
 
   const mapToPoint = journey && journey.dropoffLat !== 0
     ? activeLeg === 'dropoff'
-      ? { lat: journey.dropoffLat, lng: journey.dropoffLng, label: journey.dropoffName, code: 'DROPOFF' }
-      : { lat: journey.pickupLat, lng: journey.pickupLng, label: `Pickup: ${journey.pickupName}`, code: 'PICKUP' }
+      ? { lat: journey.dropoffLat, lng: journey.dropoffLng, label: `🎯 Drop-off: ${journey.dropoffName}`, code: 'DROPOFF' }
+      : { lat: journey.pickupLat, lng: journey.pickupLng, label: `📍 Pickup: ${journey.pickupName}`, code: 'PICKUP' }
     : null;
+
+  // Camera centres on pickup first; shifts to dropoff when driver switches leg.
+  const mapCameraTarget = journey && journey.pickupLat !== 0
+    ? activeLeg === 'dropoff'
+      ? { lat: journey.dropoffLat, lng: journey.dropoffLng }
+      : { lat: journey.pickupLat, lng: journey.pickupLng }
+    : null;
+
+  // Increment trigger whenever leg changes so the map re-renders the route.
+  const mapRouteTrigger = journey && mapFromPoint && mapToPoint ? (activeLeg === 'pickup' ? 1 : 2) : 0;
+  const mapCameraTrigger = journey ? (activeLeg === 'pickup' ? 1 : 2) : 0;
 
   const stStyle = BUGGY_STATUS_STYLES[buggy?.status || status] || BUGGY_STATUS_STYLES.offline;
 
@@ -609,12 +610,12 @@ export default function DriverPage() {
                   selected={null}
                   fromPoint={mapFromPoint}
                   toPoint={mapToPoint}
-                  showStops={false}
+                  showStops={true}
                   pickingMode={null}
-                  cameraTarget={mapToPoint ? { lat: mapToPoint.lat, lng: mapToPoint.lng } : null}
+                  cameraTarget={mapCameraTarget}
                   cameraZoom={17}
-                  cameraTrigger={1}
-                  routeTrigger={mapToPoint ? 1 : 0}
+                  cameraTrigger={mapCameraTrigger}
+                  routeTrigger={mapRouteTrigger}
                   onSelectBuilding={() => {}}
                   onSelectStop={() => {}}
                   onRouteSummaryChange={setRouteSummary}
