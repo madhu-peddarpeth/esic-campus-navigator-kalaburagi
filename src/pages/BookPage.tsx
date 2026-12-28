@@ -113,9 +113,21 @@ export default function BookPage() {
   if (confirmation) {
     const shortId = confirmation.booking_id.slice(0, 8).toUpperCase();
     const isConfirmed = confirmation.status === 'confirmed';
-    // QR value is a URL — when scanned by any camera app it opens the
-    // driver navigation page directly instead of showing raw JSON text.
-    const qrPayload = `https://esic-campus-navigator-gulbarga.vercel.app/driver/scan?b=${encodeURIComponent(confirmation.booking_id)}`;
+    // QR encodes a URL with all stop data embedded as params.
+    // The driver's scan page reads params directly — no backend lookup needed for the map.
+    const params = new URLSearchParams({
+      b: confirmation.booking_id,
+      pk: pickupStop?.name || confirmation.pickup_stop,
+      pc: pickupStop?.code || confirmation.pickup_stop_code || '',
+      plat: String(pickupStop?.lat ?? ''),
+      plng: String(pickupStop?.lng ?? ''),
+      dk: dropoffStop?.name || confirmation.dropoff_stop,
+      dc: dropoffStop?.code || confirmation.dropoff_stop_code || '',
+      dlat: String(dropoffStop?.lat ?? ''),
+      dlng: String(dropoffStop?.lng ?? ''),
+      pax: String(passengers),
+    });
+    const qrPayload = `https://esic-campus-navigator-gulbarga.vercel.app/driver/scan?${params.toString()}`;
 
     return (
       <div style={{ maxWidth: 600, margin: '2rem auto', padding: '0 1.25rem' }}>

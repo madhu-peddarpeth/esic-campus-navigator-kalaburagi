@@ -84,44 +84,51 @@ export default function DriverScanPage() {
       return;
     }
 
+    // Read stop data directly from URL params (embedded by visitor's QR generator).
+    // This works instantly with no backend call needed for the map.
+    const pickupName = searchParams.get('pk') || '';
+    const pickupCode = searchParams.get('pc') || '';
+    const pickupLat = parseFloat(searchParams.get('plat') || '');
+    const pickupLng = parseFloat(searchParams.get('plng') || '');
+    const dropoffName = searchParams.get('dk') || '';
+    const dropoffCode = searchParams.get('dc') || '';
+    const dropoffLat = parseFloat(searchParams.get('dlat') || '');
+    const dropoffLng = parseFloat(searchParams.get('dlng') || '');
+    const pax = parseInt(searchParams.get('pax') || '1', 10);
+
+    // If coords are in URL, use them immediately — no backend roundtrip
+    if (!isNaN(pickupLat) && !isNaN(pickupLng) && pickupLat !== 0 && !isNaN(dropoffLat) && !isNaN(dropoffLng) && dropoffLat !== 0) {
+      setPickup({ name: pickupName || pickupCode || 'Pickup', code: pickupCode, lat: pickupLat, lng: pickupLng });
+      setDropoff({ name: dropoffName || dropoffCode || 'Destination', code: dropoffCode, lat: dropoffLat, lng: dropoffLng });
+      setBooking({ id: bookingId, status: 'confirmed', passenger_count: pax, pickup_stop_name: pickupName, dropoff_stop_name: dropoffName, created_at: '' });
+      setLoading(false);
+      // Still validate status in background (don't block map display)
+      api.get<BookingDetail>(`/booking/${bookingId}`).then((data) => {
+        if (data.status === 'cancelled') setError('This booking has been cancelled.');
+        else if (data.status === 'completed') setError('This journey has already been completed.');
+        setBooking((prev) => prev ? { ...prev, status: data.status, passenger_count: data.passenger_count || pax } : prev);
+      }).catch(() => {}); // ignore — map already showing
+      return;
+    }
+
+    // Fallback: fetch from backend and resolve by stop ID
     api
       .get<BookingDetail>(`/booking/${bookingId}`)
       .then((data) => {
-        if (!data || !data.id) {
-          setError('Booking not found.');
-          return;
-        }
-        if (data.status === 'cancelled') {
-          setError('This booking has been cancelled.');
-          return;
-        }
-        if (data.status === 'completed') {
-          setError('This journey has already been completed.');
-          return;
-        }
-
+        if (!data || !data.id) { setError('Booking not found.'); return; }
+        if (data.status === 'cancelled') { setError('This booking has been cancelled.'); return; }
+        if (data.status === 'completed') { setError('This journey has already been completed.'); return; }
         setBooking(data);
-
-        // Resolve stop coordinates from local campusData
-        // Backend returns pickup_stop_id (integer) which matches stop.num
         const p = resolveStop(data.pickup_stop_id, data.pickup_stop_code, data.pickup_stop_name);
         const d = resolveStop(data.dropoff_stop_id, data.dropoff_stop_code, data.dropoff_stop_name);
-
         if (!p || !d) {
-          setError(
-            `Could not find GPS coordinates for one or both stops.\n` +
-            `Pickup: "${data.pickup_stop_name}" | Drop-off: "${data.dropoff_stop_name}"\n` +
-            `Please contact campus navigation support.`
-          );
+          setError(`Could not find GPS coordinates.\nPickup: "${data.pickup_stop_name}" | Drop-off: "${data.dropoff_stop_name}"`);
           return;
         }
-
         setPickup(p);
         setDropoff(d);
       })
-      .catch(() => {
-        setError('Could not reach the server. Check your internet connection and try again.');
-      })
+      .catch(() => setError('Could not reach the server. Check your internet connection.'))
       .finally(() => setLoading(false));
   }, [bookingId]);
 

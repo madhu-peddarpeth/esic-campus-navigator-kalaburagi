@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../context/AuthContext';
-import { RideBooking } from '../data/campusData';
+import { BUGGY_STOPS, RideBooking } from '../data/campusData';
 import { api } from '../lib/api';
 
 const STATUS_BADGE: Record<
@@ -346,7 +346,23 @@ export default function MyRidesPage() {
                 }}
               >
                 <QRCodeSVG
-                  value={`https://esic-campus-navigator-gulbarga.vercel.app/driver/scan?b=${encodeURIComponent(selectedQr.booking_id)}`}
+                  value={(() => {
+                    const pickup = BUGGY_STOPS.find((s) => s.code === selectedQr.pickup_stop_code);
+                    const dropoff = BUGGY_STOPS.find((s) => s.code === selectedQr.dropoff_stop_code);
+                    const params = new URLSearchParams({
+                      b: selectedQr.booking_id,
+                      pk: selectedQr.pickup_stop,
+                      pc: selectedQr.pickup_stop_code || '',
+                      plat: String(pickup?.lat ?? ''),
+                      plng: String(pickup?.lng ?? ''),
+                      dk: selectedQr.dropoff_stop,
+                      dc: selectedQr.dropoff_stop_code || '',
+                      dlat: String(dropoff?.lat ?? ''),
+                      dlng: String(dropoff?.lng ?? ''),
+                      pax: String(selectedQr.passenger_count),
+                    });
+                    return `https://esic-campus-navigator-gulbarga.vercel.app/driver/scan?${params.toString()}`;
+                  })()}
                   size={180}
                   level="H"
                   fgColor="#0F1C2E"
