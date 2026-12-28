@@ -456,13 +456,11 @@ export default function DriverPage() {
   }
 
   // Build map from/to points based on active leg
-  // Always show pickup as FROM and dropoff as TO — both markers visible immediately after scan.
-  // On "Go to Pickup" leg the route goes campus → pickup point.
-  // On "Go to Destination" leg the route goes pickup → dropoff point.
-  const mapFromPoint = journey && journey.pickupLat !== 0
-    ? activeLeg === 'dropoff'
-      ? { lat: journey.pickupLat, lng: journey.pickupLng, label: `📍 Pickup: ${journey.pickupName}`, code: 'PICKUP' }
-      : { lat: journey.pickupLat, lng: journey.pickupLng, label: `📍 Pickup: ${journey.pickupName}`, code: 'PICKUP' }
+  // Leg 1 "Go to Pickup": show only the pickup marker, no route line
+  //   (driver doesn't have GPS input here, so we just show where to go)
+  // Leg 2 "Go to Destination": show pickup→dropoff route line
+  const mapFromPoint = journey && journey.pickupLat !== 0 && activeLeg === 'dropoff'
+    ? { lat: journey.pickupLat, lng: journey.pickupLng, label: `📍 Pickup: ${journey.pickupName}`, code: 'PICKUP' }
     : null;
 
   const mapToPoint = journey && journey.dropoffLat !== 0
@@ -478,8 +476,9 @@ export default function DriverPage() {
       : { lat: journey.pickupLat, lng: journey.pickupLng }
     : null;
 
-  // Increment trigger whenever leg changes so the map re-renders the route.
-  const mapRouteTrigger = journey && mapFromPoint && mapToPoint ? (activeLeg === 'pickup' ? 1 : 2) : 0;
+  // Only fire route calculation on leg 2 (pickup→dropoff).
+  // Leg 1 just moves the camera to the pickup pin — no route needed.
+  const mapRouteTrigger = journey && activeLeg === 'dropoff' && mapFromPoint && mapToPoint ? 2 : 0;
   const mapCameraTrigger = journey ? (activeLeg === 'pickup' ? 1 : 2) : 0;
 
   const stStyle = BUGGY_STATUS_STYLES[buggy?.status || status] || BUGGY_STATUS_STYLES.offline;
@@ -634,7 +633,7 @@ export default function DriverPage() {
                     <span>📏 {routeSummary.distanceMeters < 1000 ? `${routeSummary.distanceMeters}m` : `${(routeSummary.distanceMeters / 1000).toFixed(2)}km`}</span>
                     <span>⏱ ~{routeSummary.durationMins} min</span>
                     <span style={{ marginLeft: 'auto', fontSize: '0.72rem', color: '#94A3B8', fontWeight: 500 }}>
-                      {routeSummary.source === 'routes-api' ? 'OSRM road route' : 'Direct GPS path'}
+                      {routeSummary.source === 'routes-api' ? 'OSRM driving route' : 'Direct GPS path'}
                     </span>
                   </div>
                   {routeSummary.steps.slice(0, 4).map((step, i) => (

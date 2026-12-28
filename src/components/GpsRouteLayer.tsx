@@ -221,7 +221,7 @@ export function GpsRouteLayer({
     } else {
       clearPolyline();
       lastFetchedKeyRef.current = null;
-      const url = `https://router.project-osrm.org/route/v1/foot/${activeOrigin.lng},${activeOrigin.lat};${activeDest.lng},${activeDest.lat}?overview=full&geometries=geojson&steps=true`;
+      const url = `https://router.project-osrm.org/route/v1/driving/${activeOrigin.lng},${activeOrigin.lat};${activeDest.lng},${activeDest.lat}?overview=full&geometries=geojson&steps=true`;
       activePromise = fetch(url).then((res) => {
         if (!res.ok) throw new Error(`OSRM HTTP ${res.status}`);
         return res.json() as Promise<OsrmResponse>;
