@@ -8,14 +8,35 @@ import {
 } from '../data/campusData';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { api, WS_BASE_URL } from '../lib/api';
+import { LeafletCampusMap } from '../components/LeafletCampusMap';
+import { ComputedRouteSummary } from '../components/GpsRouteLayer';
 
 interface ScannedQrData {
-  booking_id?: string;
+  booking_id: string;
   pickup?: string;
+  pickup_code?: string;
+  pickup_lat?: number;
+  pickup_lng?: number;
   dropoff?: string;
   dropoff_code?: string;
+  dropoff_lat?: number;
+  dropoff_lng?: number;
   passengers?: number;
   issued_at?: string;
+  status?: string;
+}
+
+interface JourneyInfo {
+  bookingId: string;
+  pickupName: string;
+  dropoffName: string;
+  pickupLat: number;
+  pickupLng: number;
+  dropoffLat: number;
+  dropoffLng: number;
+  passengers: number;
+  status: string;
+  validationError?: string;
 }
 
 const STATUS_OPTIONS: BuggyVehicle['status'][] = [
@@ -37,6 +58,7 @@ function QrScannerModal({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
+  const scannedRef = useRef(false); // prevent duplicate scan processing
   const [camError, setCamError] = useState('');
 
   useEffect(() => {
@@ -78,7 +100,7 @@ function QrScannerModal({
         const jsQR = await loadJsQr();
 
         const tick = () => {
-          if (!active) return;
+          if (!active || scannedRef.current) return;
           const video = videoRef.current;
           const canvas = canvasRef.current;
           if (video && canvas && video.readyState === video.HAVE_ENOUGH_DATA) {
@@ -91,10 +113,17 @@ function QrScannerModal({
               const result = jsQR(imgData.data, imgData.width, imgData.height);
               if (result) {
                 try {
-                  onResult(JSON.parse(result.data) as ScannedQrData);
+                  const parsed = JSON.parse(result.data) as ScannedQrData;
+                  if (!parsed.booking_id) throw new Error('No booking_id in QR');
+                  scannedRef.current = true; // lock to prevent duplicate processing
+                  // Stop the camera immediately on success
+                  active = false;
+                  if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+                  streamRef.current?.getTracks().forEach((t) => t.stop());
+                  onResult(parsed);
                   return;
                 } catch {
-                  // ignore non-JSON QR codes
+                  // ignore non-ESIC QR codes — keep scanning
                 }
               }
             }
@@ -206,8 +235,15 @@ export default function DriverPage() {
   const [seats, setSeats] = useState(6);
   const [wsConnected, setWsConnected] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [scannedData, setScannedData] = useState<ScannedQrData | null>(null);
+  const [journey, setJourney] = useState<JourneyInfo | null>(null);
+  const [journeyLoading, setJourneyLoading] = useState(false);
   const [updateMsg, setUpdateMsg] = useState('');
+  // Map state for the journey route display
+  const [routeSummary, setRouteSummary] = useState<ComputedRouteSummary | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeError, setRouteError] = useState<string | null>(null);
+  // Which leg to navigate: 'pickup' = driver → visitor, 'dropoff' = visitor → destination
+  const [activeLeg, setActiveLeg] = useState<'pickup' | 'dropoff'>('pickup');
   const buggyIdRef = useRef<string | undefined>(undefined);
 
   function loadBookings(buggyId?: string) {
@@ -215,7 +251,13 @@ export default function DriverPage() {
       api
         .get<RideBooking[]>(`/booking/driver/${buggyId}`)
         .then((data) => {
-          if (Array.isArray(data)) setBookings(data);
+          if (Array.isArray(data) && data.length > 0) {
+            setBookings(data);
+          } else {
+            // Backend driver filter returns [] when buggy_id unset on booking rows.
+            // Fall back to all confirmed bookings via local store.
+            loadLocalBookings();
+          }
         })
         .catch(() => loadLocalBookings());
     } else {
@@ -227,7 +269,8 @@ export default function DriverPage() {
     try {
       const raw = localStorage.getItem('esic_bookings');
       const list: RideBooking[] = raw ? JSON.parse(raw) : [];
-      setBookings(list);
+      // Show only bookings not yet completed or cancelled
+      setBookings(list.filter((b) => b.status !== 'completed' && b.status !== 'cancelled'));
     } catch {
       setBookings([]);
     }
@@ -307,6 +350,137 @@ export default function DriverPage() {
     });
   }
 
+  async function handleQrScanned(data: ScannedQrData) {
+    setJourneyLoading(true);
+    setJourney(null);
+    setRouteSummary(null);
+    setActiveLeg('pickup');
+
+    // Helper: resolve lat/lng from QR data or fall back to campusData BUGGY_STOPS
+    function resolveStop(
+      code: string | undefined,
+      name: string | undefined,
+      lat: number | undefined,
+      lng: number | undefined,
+    ): { lat: number; lng: number; name: string } | null {
+      // If QR already carries coordinates, use them
+      if (lat !== undefined && lng !== undefined && lat !== 0 && lng !== 0) {
+        return { lat, lng, name: name || code || 'Unknown' };
+      }
+      // Look up from local campusData by stop code
+      if (code) {
+        const stop = BUGGY_STOPS.find((s) => s.code === code);
+        if (stop) return { lat: stop.lat, lng: stop.lng, name: stop.name };
+      }
+      return null;
+    }
+
+    try {
+      // 1. Validate with backend — fetch the full booking record
+      let backendStatus = data.status || 'confirmed';
+      let validationError: string | undefined;
+
+      try {
+        const remote = await api.get<{
+          id: string;
+          status: string;
+          pickup_stop_id?: number;
+          dropoff_stop_id?: number;
+          pickup_stop_name?: string;
+          dropoff_stop_name?: string;
+          passenger_count?: number;
+        }>(`/booking/${data.booking_id}`);
+
+        backendStatus = remote.status;
+
+        if (remote.status === 'cancelled') {
+          validationError = 'This booking has been cancelled.';
+        } else if (remote.status === 'completed') {
+          validationError = 'This journey has already been completed.';
+        }
+      } catch {
+        // Backend unreachable — proceed with QR data, flag as unverified
+        validationError = 'Could not verify with server (offline). Using QR data.';
+      }
+
+      // 2. Resolve pickup coordinates
+      const pickup = resolveStop(
+        data.pickup_code,
+        data.pickup,
+        data.pickup_lat,
+        data.pickup_lng,
+      );
+
+      // 3. Resolve dropoff coordinates
+      const dropoff = resolveStop(
+        data.dropoff_code,
+        data.dropoff,
+        data.dropoff_lat,
+        data.dropoff_lng,
+      );
+
+      if (!pickup || !dropoff) {
+        setJourney({
+          bookingId: data.booking_id,
+          pickupName: data.pickup || data.pickup_code || 'Unknown',
+          dropoffName: data.dropoff || data.dropoff_code || 'Unknown',
+          pickupLat: 0,
+          pickupLng: 0,
+          dropoffLat: 0,
+          dropoffLng: 0,
+          passengers: data.passengers || 1,
+          status: backendStatus,
+          validationError: 'Stop coordinates not found. Cannot show route.',
+        });
+        setJourneyLoading(false);
+        return;
+      }
+
+      setJourney({
+        bookingId: data.booking_id,
+        pickupName: pickup.name,
+        dropoffName: dropoff.name,
+        pickupLat: pickup.lat,
+        pickupLng: pickup.lng,
+        dropoffLat: dropoff.lat,
+        dropoffLng: dropoff.lng,
+        passengers: data.passengers || 1,
+        status: backendStatus,
+        validationError,
+      });
+    } catch {
+      setJourney(null);
+    } finally {
+      setJourneyLoading(false);
+    }
+  }
+
+  // Build map from/to points based on active leg
+  const journeyFromPoint = journey && journey.pickupLat !== 0
+    ? activeLeg === 'pickup'
+      ? null // driver's current GPS would go here; for now show pickup→dropoff
+      : { lat: journey.pickupLat, lng: journey.pickupLng, label: journey.pickupName, code: 'PICKUP' }
+    : null;
+
+  const journeyToPoint = journey && journey.dropoffLat !== 0
+    ? activeLeg === 'pickup'
+      ? { lat: journey.pickupLat, lng: journey.pickupLng, label: `Pickup: ${journey.pickupName}`, code: 'PICKUP' }
+      : { lat: journey.dropoffLat, lng: journey.dropoffLng, label: `Drop-off: ${journey.dropoffName}`, code: 'DROPOFF' }
+    : null;
+
+  // For route display: always show full pickup→dropoff when leg = 'dropoff', or just go-to-pickup when leg = 'pickup'
+  const mapFromPoint = journey && journey.pickupLat !== 0
+    ? activeLeg === 'dropoff'
+      ? { lat: journey.pickupLat, lng: journey.pickupLng, label: journey.pickupName, code: 'PICKUP' }
+      : null
+    : null;
+
+  const mapToPoint = journey && journey.dropoffLat !== 0
+    ? activeLeg === 'dropoff'
+      ? { lat: journey.dropoffLat, lng: journey.dropoffLng, label: journey.dropoffName, code: 'DROPOFF' }
+      : { lat: journey.pickupLat, lng: journey.pickupLng, label: `Pickup: ${journey.pickupName}`, code: 'PICKUP' }
+    : null;
+
   const stStyle = BUGGY_STATUS_STYLES[buggy?.status || status] || BUGGY_STATUS_STYLES.offline;
 
   return (
@@ -315,7 +489,7 @@ export default function DriverPage() {
         <QrScannerModal
           onResult={(data) => {
             setScannerOpen(false);
-            setScannedData(data);
+            handleQrScanned(data);
           }}
           onClose={() => setScannerOpen(false)}
         />
@@ -353,32 +527,129 @@ export default function DriverPage() {
             fontSize: '0.84rem',
           }}
         >
-          Scan Passenger QR
+          📷 Scan Passenger QR
         </button>
       </div>
 
-      {scannedData && (
-        <div
-          style={{
-            background: '#fff',
-            border: '1.5px solid #4ADE80',
-            borderRadius: 'var(--r-md)',
-            padding: '16px 20px',
-            marginBottom: '1.25rem',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <div style={{ fontWeight: 800, color: '#15803D', fontSize: '0.96rem' }}>
-              QR Code Scanned Successfully
+      {/* Journey panel — shown after QR scan */}
+      {journeyLoading && (
+        <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 'var(--r-md)', padding: '14px 18px', marginBottom: '1.25rem', fontSize: '0.9rem', color: '#1E40AF', fontWeight: 600 }}>
+          ⏳ Validating QR code with server…
+        </div>
+      )}
+
+      {journey && !journeyLoading && (
+        <div style={{ background: '#fff', border: `1.5px solid ${journey.validationError && journey.pickupLat === 0 ? '#FCA5A5' : '#4ADE80'}`, borderRadius: 'var(--r-md)', marginBottom: '1.25rem', overflow: 'hidden' }}>
+          <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <div>
+              <div style={{ fontWeight: 800, color: journey.status === 'cancelled' ? '#B91C1C' : '#15803D', fontSize: '0.96rem' }}>
+                {journey.status === 'cancelled' ? '❌ Cancelled Booking' : journey.status === 'completed' ? '✅ Already Completed' : '✅ QR Code Validated'}
+              </div>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                Booking #{journey.bookingId.slice(0, 8).toUpperCase()} · {journey.passengers} passenger{journey.passengers > 1 ? 's' : ''}
+              </div>
             </div>
-            <button onClick={() => setScannedData(null)} style={{ background: 'none', border: 'none', fontSize: 16 }}>
-              ✕
-            </button>
+            <button onClick={() => { setJourney(null); setRouteSummary(null); }} style={{ background: 'none', border: 'none', fontSize: 18, color: 'var(--text-muted)' }}>✕</button>
           </div>
-          <div style={{ fontSize: '0.9rem', color: 'var(--text)' }}>
-            Drop-off: <strong>{scannedData.dropoff || '—'}</strong> · Pickup: {scannedData.pickup || '—'} ·{' '}
-            {scannedData.passengers ?? 1} passenger{(scannedData.passengers ?? 1) > 1 ? 's' : ''} · #{scannedData.booking_id || '—'}
-          </div>
+
+          {journey.validationError && (
+            <div style={{ padding: '8px 18px', background: '#FFF8E1', fontSize: '0.78rem', color: '#92400E', fontWeight: 600 }}>
+              ⚠ {journey.validationError}
+            </div>
+          )}
+
+          {journey.pickupLat !== 0 && (
+            <>
+              <div style={{ padding: '12px 18px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#15803D', textTransform: 'uppercase', letterSpacing: '.06em', marginBottom: 4 }}>Pickup Location</div>
+                  <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#14532D' }}>📍 {journey.pickupName}</div>
+                  <div style={{ fontFamily: 'monospace', fontSize: '0.65rem', color: '#16A34A', marginTop: 2 }}>{journey.pickupLat.toFixed(5)}, {journey.pickupLng.toFixed(5)}</div>
+                </div>
+                <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#B91C1C', textTransform: 'uppercase', letterSpacing: '.06em', marginBottom: 4 }}>Destination</div>
+                  <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#7F1D1D' }}>🎯 {journey.dropoffName}</div>
+                  <div style={{ fontFamily: 'monospace', fontSize: '0.65rem', color: '#DC2626', marginTop: 2 }}>{journey.dropoffLat.toFixed(5)}, {journey.dropoffLng.toFixed(5)}</div>
+                </div>
+              </div>
+
+              {/* Leg selector */}
+              <div style={{ padding: '0 18px 12px', display: 'flex', gap: 8 }}>
+                <button
+                  onClick={() => { setActiveLeg('pickup'); setRouteSummary(null); setRouteError(null); }}
+                  style={{
+                    flex: 1, padding: '9px 0', fontWeight: 700, fontSize: '0.82rem',
+                    background: activeLeg === 'pickup' ? 'var(--esic-blue)' : '#F1F5F9',
+                    color: activeLeg === 'pickup' ? '#fff' : 'var(--text-muted)',
+                    border: `1.5px solid ${activeLeg === 'pickup' ? 'var(--esic-blue)' : 'var(--border)'}`,
+                    borderRadius: 7,
+                  }}
+                >
+                  1 → Go to Pickup
+                </button>
+                <button
+                  onClick={() => { setActiveLeg('dropoff'); setRouteSummary(null); setRouteError(null); }}
+                  style={{
+                    flex: 1, padding: '9px 0', fontWeight: 700, fontSize: '0.82rem',
+                    background: activeLeg === 'dropoff' ? '#15803D' : '#F1F5F9',
+                    color: activeLeg === 'dropoff' ? '#fff' : 'var(--text-muted)',
+                    border: `1.5px solid ${activeLeg === 'dropoff' ? '#15803D' : 'var(--border)'}`,
+                    borderRadius: 7,
+                  }}
+                >
+                  2 → Go to Destination
+                </button>
+              </div>
+
+              {/* Leaflet map showing the route */}
+              <div style={{ height: 340, borderTop: '1px solid var(--border)' }}>
+                <LeafletCampusMap
+                  mapTypeId="roadmap"
+                  gpsPosition={null}
+                  selected={null}
+                  fromPoint={mapFromPoint}
+                  toPoint={mapToPoint}
+                  showStops={false}
+                  pickingMode={null}
+                  cameraTarget={mapToPoint ? { lat: mapToPoint.lat, lng: mapToPoint.lng } : null}
+                  cameraZoom={17}
+                  cameraTrigger={1}
+                  routeTrigger={mapToPoint ? 1 : 0}
+                  onSelectBuilding={() => {}}
+                  onSelectStop={() => {}}
+                  onRouteSummaryChange={setRouteSummary}
+                  onRouteLoadingChange={setRouteLoading}
+                  onRouteErrorChange={setRouteError}
+                />
+              </div>
+
+              {/* Route summary */}
+              {routeLoading && (
+                <div style={{ padding: '10px 18px', fontSize: '0.8rem', color: '#1E40AF' }}>Calculating route…</div>
+              )}
+              {routeSummary && (
+                <div style={{ padding: '10px 18px 14px', background: 'var(--navy)' }}>
+                  <div style={{ display: 'flex', gap: 16, color: '#fff', fontSize: '0.88rem', fontWeight: 700, marginBottom: 6 }}>
+                    <span>📏 {routeSummary.distanceMeters < 1000 ? `${routeSummary.distanceMeters}m` : `${(routeSummary.distanceMeters / 1000).toFixed(2)}km`}</span>
+                    <span>⏱ ~{routeSummary.durationMins} min</span>
+                    <span style={{ marginLeft: 'auto', fontSize: '0.72rem', color: '#94A3B8', fontWeight: 500 }}>
+                      {routeSummary.source === 'routes-api' ? 'OSRM road route' : 'Direct GPS path'}
+                    </span>
+                  </div>
+                  {routeSummary.steps.slice(0, 4).map((step, i) => (
+                    <div key={i} style={{ fontSize: '0.76rem', color: '#CBD5E1', marginBottom: 3 }}>
+                      {i + 1}. {step.instruction}{step.distanceMeters ? ` (${step.distanceMeters}m)` : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {routeError && (
+                <div style={{ padding: '8px 18px', fontSize: '0.78rem', color: '#92400E', background: '#FFF8E1' }}>
+                  ⚠ {routeError}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 

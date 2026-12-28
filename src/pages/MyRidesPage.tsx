@@ -347,7 +347,7 @@ export default function MyRidesPage() {
               >
                 <QRCodeSVG
                   value={JSON.stringify({
-                    booking_id: selectedQr.booking_id.slice(0, 8).toUpperCase(),
+                    booking_id: selectedQr.booking_id,
                     pickup: selectedQr.pickup_stop,
                     pickup_code: selectedQr.pickup_stop_code,
                     dropoff: selectedQr.dropoff_stop,

@@ -113,12 +113,17 @@ export default function BookPage() {
   if (confirmation) {
     const shortId = confirmation.booking_id.slice(0, 8).toUpperCase();
     const isConfirmed = confirmation.status === 'confirmed';
+    // Use full UUID so the driver's backend lookup works
     const qrPayload = JSON.stringify({
-      booking_id: shortId,
+      booking_id: confirmation.booking_id,
       pickup: pickupStop?.name || confirmation.pickup_stop,
       pickup_code: pickupStop?.code || confirmation.pickup_stop_code,
+      pickup_lat: pickupStop?.lat,
+      pickup_lng: pickupStop?.lng,
       dropoff: dropoffStop?.name || confirmation.dropoff_stop,
       dropoff_code: dropoffStop?.code || confirmation.dropoff_stop_code,
+      dropoff_lat: dropoffStop?.lat,
+      dropoff_lng: dropoffStop?.lng,
       passengers,
       status: confirmation.status,
       issued_at: confirmation.created_at,
