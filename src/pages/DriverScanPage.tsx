@@ -21,6 +21,8 @@ interface BookingDetail {
   passenger_count: number;
   pickup_stop_name: string;
   dropoff_stop_name: string;
+  pickup_stop_id?: number;
+  dropoff_stop_id?: number;
   pickup_stop_code?: string;
   dropoff_stop_code?: string;
   created_at: string;
@@ -34,17 +36,30 @@ interface Stop {
 }
 
 function resolveStop(
+  id: number | undefined,
   code: string | undefined,
   name: string,
 ): Stop | null {
+  // 1. Match by backend stop ID → maps to BUGGY_STOPS array index (1-based num)
+  if (id) {
+    const s = BUGGY_STOPS.find((x) => x.num === id);
+    if (s) return { name: s.name, code: s.code, lat: s.lat, lng: s.lng };
+  }
+  // 2. Match by stop code
   if (code) {
     const s = BUGGY_STOPS.find((x) => x.code === code);
     if (s) return { name: s.name, code: s.code, lat: s.lat, lng: s.lng };
   }
-  // Fuzzy match by name as last resort
-  const lower = name?.toLowerCase() || '';
-  const s = BUGGY_STOPS.find((x) => x.name.toLowerCase().includes(lower) || lower.includes(x.name.toLowerCase()));
-  if (s) return { name: s.name, code: s.code, lat: s.lat, lng: s.lng };
+  // 3. Fuzzy match by name — split into words and check overlap
+  const words = (name || '').toLowerCase().split(/\W+/).filter(Boolean);
+  let best: (typeof BUGGY_STOPS)[0] | null = null;
+  let bestScore = 0;
+  for (const s of BUGGY_STOPS) {
+    const sWords = s.name.toLowerCase().split(/\W+/).filter(Boolean);
+    const score = words.filter((w) => sWords.some((sw) => sw.includes(w) || w.includes(sw))).length;
+    if (score > bestScore) { bestScore = score; best = s; }
+  }
+  if (best && bestScore > 0) return { name: best.name, code: best.code, lat: best.lat, lng: best.lng };
   return null;
 }
 
@@ -88,13 +103,9 @@ export default function DriverScanPage() {
         setBooking(data);
 
         // Resolve stop coordinates from local campusData
-        // Backend returns pickup_stop_name / dropoff_stop_name
-        // Try the code first (populated by newer bookings), fall back to name match
-        const pickupCode = (data as BookingDetail & { pickup_stop_code?: string }).pickup_stop_code;
-        const dropoffCode = (data as BookingDetail & { dropoff_stop_code?: string }).dropoff_stop_code;
-
-        const p = resolveStop(pickupCode, data.pickup_stop_name);
-        const d = resolveStop(dropoffCode, data.dropoff_stop_name);
+        // Backend returns pickup_stop_id (integer) which matches stop.num
+        const p = resolveStop(data.pickup_stop_id, data.pickup_stop_code, data.pickup_stop_name);
+        const d = resolveStop(data.dropoff_stop_id, data.dropoff_stop_code, data.dropoff_stop_name);
 
         if (!p || !d) {
           setError(
@@ -153,10 +164,10 @@ export default function DriverScanPage() {
           {error}
         </div>
         <Link
-          to="/driver"
+          to="/"
           style={{ display: 'inline-block', padding: '10px 24px', background: 'var(--esic-blue)', color: '#fff', borderRadius: 8, fontWeight: 700, fontSize: '0.9rem' }}
         >
-          Go to Driver Dashboard
+          Go to Home Page
         </Link>
       </div>
     );
